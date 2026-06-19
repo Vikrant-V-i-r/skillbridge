@@ -27,6 +27,10 @@ import {
   claudeTarget,
   cursorTarget,
   lovableTarget,
+  codexTarget,
+  continueTarget,
+  clineTarget,
+  windsurfTarget,
 } from "@skillbridge/adapters";
 import type {
   TargetAdapter,
@@ -365,7 +369,10 @@ const TARGET_ADAPTERS: Record<string, TargetAdapter> = {
   claude: claudeTarget,
   cursor: cursorTarget,
   lovable: lovableTarget,
-  // TODO: codex, continue, cline, windsurf, zed, gemini, opencode
+  codex: codexTarget,
+  continue: continueTarget,
+  cline: clineTarget,
+  windsurf: windsurfTarget,
 };
 
 async function fetchSkillFromRegistry(name: string): Promise<NormalizedSkill | null> {

@@ -1,6 +1,7 @@
 import { Navbar } from "@/components/site/navbar";
 import { HeroSection } from "@/components/site/hero";
 import { SkillGridSection } from "@/components/site/skill-grid";
+import { SkillConstellationClient } from "@/components/site/skill-constellation-client";
 import { HowItWorksSection } from "@/components/site/how-it-works";
 import { ComparisonSection } from "@/components/site/comparison";
 import { CliDemoSection } from "@/components/site/cli-demo";
@@ -15,6 +16,7 @@ export default function HomePage() {
       <Navbar />
       <HeroSection />
       <SkillGridSection />
+      <SkillConstellationClient />
       <HowItWorksSection />
       <CliDemoSection />
       <ComparisonSection />
