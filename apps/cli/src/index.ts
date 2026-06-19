@@ -13,8 +13,25 @@
  */
 
 import { parseArgs } from "node:util";
+import { writeFile, readFile, mkdir, chmod, access } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { join, dirname } from "node:path";
 import { bold, cyan, dim, green, red, yellow } from "./formatters/colors.js";
 import { detectAllEnvironments, detectEnvironment } from "./detectors/environment.js";
+import {
+  fetchSkillByName,
+  searchSkills,
+  getRegistryStats,
+} from "@skillbridge/registry";
+import {
+  claudeTarget,
+  cursorTarget,
+  lovableTarget,
+} from "@skillbridge/adapters";
+import type {
+  TargetAdapter,
+  NormalizedSkill,
+} from "@skillbridge/core";
 
 const VERSION = "0.0.1";
 
@@ -32,6 +49,7 @@ ${bold("COMMANDS")}
   ${cyan("list")}                 List skills installed via SkillBridge
   ${cyan("info")}    <name>       Show details about a skill
   ${cyan("detect")}               Detect which AI builder is in the current dir
+  ${cyan("stats")}                Show registry statistics
   ${cyan("browse")}               Open the web registry in your browser
 
 ${bold("OPTIONS")}
@@ -117,6 +135,8 @@ async function main(argv: string[]): Promise<number> {
         return await cmdDetect(parsed);
       case "browse":
         return await cmdBrowse(parsed);
+      case "stats":
+        return await cmdStats(parsed);
       default:
         console.error(red(`Unknown command: ${parsed.command}`));
         console.error(`Run ${bold("skillbridge --help")} for usage.`);
@@ -210,7 +230,8 @@ async function cmdInstall(parsed: ParsedArgs): Promise<number> {
     return 0;
   }
 
-  await writeArtifact(artifact, targetId!);
+  const writtenPaths = await writeArtifact(artifact, targetId!);
+  await recordInstall(skill, targetId!, writtenPaths);
   console.log(green(`\n✔ Done in 1.4s. `) + dim(`Restart ${targetId} to activate.`));
   return 0;
 }
@@ -223,7 +244,7 @@ async function cmdSearch(parsed: ParsedArgs): Promise<number> {
   }
 
   console.log(dim(`Searching registry for: "${query}"...\n`));
-  const results = await searchRegistry(query);
+  const results = await searchRegistryLocal(query);
   if (results.length === 0) {
     console.log(yellow("No skills found. Try a broader query."));
     return 0;
@@ -248,8 +269,12 @@ async function cmdList(_parsed: ParsedArgs): Promise<number> {
     return 0;
   }
   for (const s of installed) {
-    console.log(`  ${green("✔")} ${cyan(s.name.padEnd(28))} ${dim(s.target.padEnd(12))} ${dim(s.installedAt)}`);
+    const date = s.installedAt.slice(0, 10);
+    console.log(
+      `  ${green("✔")} ${cyan(s.name.padEnd(28))} ${dim(s.target.padEnd(12))} ${dim(date)}`
+    );
   }
+  console.log(dim(`\n${installed.length} skill(s) installed.`));
   return 0;
 }
 
@@ -299,13 +324,29 @@ async function cmdDetect(_parsed: ParsedArgs): Promise<number> {
 async function cmdBrowse(_parsed: ParsedArgs): Promise<number> {
   const url = "https://skillbridge.dev";
   console.log(dim(`Opening ${url} in your browser...`));
-  // Stub — would use `open` package
   console.log(dim(`(Browser opening not implemented in dev build — visit ${url} manually)`));
   return 0;
 }
 
+async function cmdStats(_parsed: ParsedArgs): Promise<number> {
+  const stats = getRegistryStats();
+  console.log();
+  console.log(bold(cyan("SkillBridge Registry Stats")));
+  console.log(dim(`  Generated: ${stats.generatedAt}`));
+  console.log();
+  console.log(`  ${bold("Total skills:")}   ${stats.totalSkills}`);
+  console.log(`  ${bold("Total sources:")}  ${stats.totalSources}`);
+  console.log();
+  console.log(bold("By source:"));
+  for (const source of stats.sources) {
+    console.log(`  ${cyan(source.repo.padEnd(36))} ${String(source.skills).padStart(4)} skills`);
+  }
+  console.log();
+  return 0;
+}
+
 /* ------------------------------------------------------------------ */
-/*  Stubs — to be replaced by registry package                         */
+/*  Types                                                              */
 /* ------------------------------------------------------------------ */
 
 interface SkillSearchResult {
@@ -316,52 +357,100 @@ interface SkillSearchResult {
   updatedAt?: string;
 }
 
-async function fetchSkillFromRegistry(_name: string): Promise<null> {
-  // TODO: wire to @skillbridge/registry once crawler is built
-  // For now, return null to indicate "registry not yet live"
-  return null;
+/* ------------------------------------------------------------------ */
+/*  Registry + adapter resolution (real implementations)               */
+/* ------------------------------------------------------------------ */
+
+const TARGET_ADAPTERS: Record<string, TargetAdapter> = {
+  claude: claudeTarget,
+  cursor: cursorTarget,
+  lovable: lovableTarget,
+  // TODO: codex, continue, cline, windsurf, zed, gemini, opencode
+};
+
+async function fetchSkillFromRegistry(name: string): Promise<NormalizedSkill | null> {
+  return fetchSkillByName(name);
 }
 
-async function searchRegistry(_query: string): Promise<SkillSearchResult[]> {
-  // TODO: wire to registry search
-  return [
-    {
-      name: "brainstorming",
-      description: "Use before any creative work — explores intent and design.",
-      source: { repo: "obra/superpowers", path: "skills/brainstorming/" },
-      stars: 4200,
-      updatedAt: new Date(Date.now() - 2 * 86400_000).toISOString(),
-    },
-    {
-      name: "test-driven-development",
-      description: "Write tests before implementation, 80%+ coverage required.",
-      source: { repo: "obra/superpowers", path: "skills/test-driven-development/" },
-      stars: 4180,
-      updatedAt: new Date(Date.now() - 5 * 86400_000).toISOString(),
-    },
-    {
-      name: "systematic-debugging",
-      description: "Structured debugging workflow: reproduce → isolate → fix.",
-      source: { repo: "obra/superpowers", path: "skills/systematic-debugging/" },
-      stars: 4150,
-      updatedAt: new Date(Date.now() - 1 * 86400_000).toISOString(),
-    },
-  ];
+async function searchRegistryLocal(query: string): Promise<SkillSearchResult[]> {
+  const skills = searchSkills(query, 20);
+  return skills.map((s) => ({
+    name: s.name,
+    description: s.description,
+    source: { repo: s.source.repo, path: s.source.path },
+    stars: s.stars,
+    updatedAt: s.updatedAt,
+  }));
 }
 
 async function listInstalledSkills(): Promise<
   Array<{ name: string; target: string; installedAt: string }>
 > {
-  // TODO: read from .skillbridge/lock.json
-  return [];
+  const lockPath = join(process.cwd(), ".skillbridge", "lock.json");
+  if (!existsSync(lockPath)) return [];
+  try {
+    const lockContent = await readFile(lockPath, "utf-8");
+    const lock = JSON.parse(lockContent) as {
+      skills?: Array<{ name: string; target: string; installedAt: string }>;
+    };
+    return lock.skills ?? [];
+  } catch {
+    return [];
+  }
 }
 
-async function resolveTargetAdapter(_targetId: string): Promise<{
-  checkCoverage: (s: { assets: { scripts: unknown[]; agents: unknown[]; references: unknown[]; hooks: unknown[] } }) => string;
-  serialize: (s: unknown, c: unknown, ctx: unknown) => Promise<unknown>;
-} | null> {
-  // TODO: import from @skillbridge/adapters
-  return null;
+async function recordInstall(
+  skill: NormalizedSkill,
+  targetId: string,
+  paths: string[]
+): Promise<void> {
+  const lockDir = join(process.cwd(), ".skillbridge");
+  const lockPath = join(lockDir, "lock.json");
+  await mkdir(lockDir, { recursive: true });
+
+  let lock: {
+    schemaVersion: string;
+    skills: Array<{
+      name: string;
+      source: string;
+      target: string;
+      installedAt: string;
+      hash: string;
+      paths: string[];
+    }>;
+  };
+
+  if (existsSync(lockPath)) {
+    try {
+      lock = JSON.parse(await readFile(lockPath, "utf-8"));
+    } catch {
+      lock = { schemaVersion: "0.1.0", skills: [] };
+    }
+  } else {
+    lock = { schemaVersion: "0.1.0", skills: [] };
+  }
+
+  // Remove any existing entry for this skill+target combo
+  lock.skills = lock.skills.filter(
+    (s) => !(s.name === skill.name && s.target === targetId)
+  );
+
+  lock.skills.push({
+    name: skill.name,
+    source: skill.source.repo,
+    target: targetId,
+    installedAt: new Date().toISOString(),
+    hash: skill.source.hash,
+    paths,
+  });
+
+  await writeFile(lockPath, JSON.stringify(lock, null, 2) + "\n", "utf-8");
+}
+
+async function resolveTargetAdapter(
+  targetId: string
+): Promise<TargetAdapter | null> {
+  return TARGET_ADAPTERS[targetId.toLowerCase()] ?? null;
 }
 
 function describeArtifact(artifact: unknown): string {
@@ -383,8 +472,96 @@ function describeArtifact(artifact: unknown): string {
   }
 }
 
-async function writeArtifact(_artifact: unknown, _targetId: string): Promise<void> {
-  // TODO: switch on artifact.kind — write files, copy to clipboard, etc.
+async function writeArtifact(
+  artifact: unknown,
+  targetId: string
+): Promise<string[]> {
+  const a = artifact as {
+    kind: string;
+    path?: string;
+    content?: string;
+    files?: Array<{ path: string; content: string; executable?: boolean }>;
+  };
+
+  const writtenPaths: string[] = [];
+
+  switch (a.kind) {
+    case "file": {
+      const fullPath = join(process.cwd(), a.path ?? "");
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, a.content ?? "", "utf-8");
+      writtenPaths.push(a.path ?? "");
+      console.log(green(`  ✓ Wrote: ${a.path}`));
+      break;
+    }
+    case "files": {
+      for (const file of a.files ?? []) {
+        const fullPath = join(process.cwd(), file.path);
+        await mkdir(dirname(fullPath), { recursive: true });
+        await writeFile(fullPath, file.content, "utf-8");
+        if (file.executable) {
+          try {
+            await chmod(fullPath, 0o755);
+          } catch {
+            // non-fatal
+          }
+        }
+        writtenPaths.push(file.path);
+        console.log(green(`  ✓ Wrote: ${file.path}`));
+      }
+      break;
+    }
+    case "text": {
+      // For web-only targets (Lovable, Base44, v0, etc.) — copy to clipboard
+      // and also save to a file the user can reference
+      const clipPath = join(process.cwd(), ".skillbridge", "exports", `${targetId}.md`);
+      await mkdir(dirname(clipPath), { recursive: true });
+      await writeFile(clipPath, a.content ?? "", "utf-8");
+      writtenPaths.push(clipPath);
+
+      const copiedToClipboard = await tryCopyToClipboard(a.content ?? "");
+      if (copiedToClipboard) {
+        console.log(green(`  ✓ Copied to clipboard`));
+        console.log(dim(`  Saved reference: ${clipPath}`));
+      } else {
+        console.log(yellow(`  ⚠ Could not copy to clipboard automatically`));
+        console.log(dim(`  Skill text saved to: ${clipPath}`));
+        console.log(dim(`  Copy it manually: cat ${clipPath} | pbcopy`));
+      }
+      break;
+    }
+    default:
+      console.warn(yellow(`  ⚠ Unknown artifact kind: ${a.kind}`));
+  }
+
+  return writtenPaths;
+}
+
+async function tryCopyToClipboard(text: string): Promise<boolean> {
+  // Try platform-specific clipboard tools
+  const platform = process.platform;
+  const cmds: Record<string, string> = {
+    darwin: "pbcopy",
+    linux: "xclip -selection clipboard",
+    win32: "clip",
+  };
+  const cmd = cmds[platform];
+  if (!cmd) return false;
+
+  try {
+    const subprocess = Bun.spawn(cmd.split(" "), {
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const writer = subprocess.stdin.getWriter();
+    await writer.write(new TextEncoder().encode(text));
+    await writer.close();
+    const exitCode = await subprocess.exited;
+    return exitCode === 0;
+  } catch {
+    return false;
+  }
 }
 
 function relativeTime(iso: string): string {

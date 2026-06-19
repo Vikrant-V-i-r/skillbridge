@@ -5,7 +5,7 @@
  * each in `skills/<name>/SKILL.md` with YAML frontmatter.
  *
  * Detection signature:
- *   - skills/*/SKILL.md files exist
+ *   - skills/&#42;/SKILL.md files exist
  *   - .claude-plugin/plugin.json or .cursor-plugin/plugin.json present
  *
  * Output: one NormalizedSkill per SKILL.md file found.
